@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Se ejecuta cada vez que el codespace arranca o se reanuda.
+# Se ejecuta cada vez que el codespace arranca o se reanuda. Nunca falla.
 set -u
 
-# Sesion tmux 'agent' siempre disponible
-tmux has-session -t agent 2>/dev/null || tmux new-session -d -s agent -c "${AGENT_HOME:-$HOME}"
+command -v tmux >/dev/null 2>&1 && {
+  tmux has-session -t agent 2>/dev/null || tmux new-session -d -s agent -c "${AGENT_HOME:-$HOME}"
+}
 
-# Marca de que el entorno esta listo (la usa agent-shell.sh)
+# Marca de listo (la usa agent-shell.sh)
 date -u +%FT%TZ > /tmp/agent-ready
+exit 0

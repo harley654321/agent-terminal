@@ -10,8 +10,5 @@
     "8000": { "label": "MCP terminal", "onAutoForward": "silent" }
   },
   "postCreateCommand": "bash .devcontainer/setup.sh || true",
-  "postStartCommand": "bash .devcontainer/start.sh || true",
-  "remoteEnv": {
-    "AGENT_HOME": "/workspaces/agent-terminal"
-  }
+  "postStartCommand": "bash .devcontainer/start.sh || true"
 }

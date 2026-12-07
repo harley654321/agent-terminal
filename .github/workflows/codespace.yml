@@ -1,0 +1,101 @@
+name: codespace
+
+# Enciende / apaga / consulta el Codespace del agente.
+# Se dispara a mano (Actions > codespace > Run workflow) o desde el agente con la
+# herramienta de Actions del MCP de GitHub. Necesita el secreto de Actions CODESPACE_PAT
+# (PAT clasico con scope 'codespace'). Ver docs/auto-start.md.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Que hacer con el Codespace"
+        type: choice
+        options: [start, stop, status]
+        default: start
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codespace-control
+  cancel-in-progress: false
+
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.CODESPACE_PAT }}
+      REPO: ${{ github.repository }}
+      TAG: agent-terminal
+      ACTION: ${{ inputs.action }}
+    steps:
+      - name: Verificar secreto
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Falta el secreto de Actions CODESPACE_PAT (PAT clasico con scope codespace)"
+            exit 1
+          fi
+
+      - name: Ejecutar accion
+        run: |
+          set -euo pipefail
+
+          find_name() {
+            gh codespace list -R "$REPO" --json name,displayName \
+              --jq ".[] | select(.displayName==\"$TAG\") | .name" | head -n1
+          }
+          state_of() { gh api "/user/codespaces/$1" --jq .state; }
+
+          NAME="$(find_name || true)"
+
+          if [ "$ACTION" = "status" ]; then
+            gh codespace list -R "$REPO"
+            exit 0
+          fi
+
+          if [ "$ACTION" = "stop" ]; then
+            if [ -z "$NAME" ]; then echo "No hay codespace que detener"; exit 0; fi
+            gh api -X POST "/user/codespaces/$NAME/stop" >/dev/null
+            echo "Detenido: $NAME"
+            exit 0
+          fi
+
+          # ---- start ----
+          if [ -z "$NAME" ]; then
+            echo "No existe: creando codespace..."
+            NAME="$(gh codespace create -R "$REPO" -m basicLinux32gb -d "$TAG" --idle-timeout 240m --default-permissions)"
+          elif [ "$(state_of "$NAME")" != "Available" ]; then
+            echo "Iniciando $NAME..."
+            gh api -X POST "/user/codespaces/$NAME/start" >/dev/null || true
+          fi
+
+          echo "Esperando estado Available..."
+          for i in $(seq 1 60); do
+            S="$(state_of "$NAME" || echo unknown)"
+            echo "  estado: $S"
+            [ "$S" = "Available" ] && break
+            sleep 5
+          done
+          [ "$(state_of "$NAME")" = "Available" ] || { echo "::error::No llego a Available"; exit 1; }
+
+          echo "Haciendo publico el puerto 8000..."
+          OK=0
+          for i in $(seq 1 24); do
+            if gh codespace ports visibility 8000:public -c "$NAME"; then OK=1; break; fi
+            sleep 5
+          done
+          [ "$OK" = 1 ] || echo "::warning::No se pudo fijar el puerto 8000 como publico (el servidor puede no haber arrancado: falta MCP_TOKEN?)"
+
+          URL="https://${NAME}-8000.app.github.dev"
+          echo "Comprobando $URL/health ..."
+          for i in $(seq 1 24); do
+            if curl -fsS --max-time 10 "$URL/health"; then
+              echo
+              echo "LISTO: $URL/mcp"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::El servidor MCP no responde en $URL/health"
+          exit 1

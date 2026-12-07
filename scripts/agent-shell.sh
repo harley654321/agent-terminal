@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Wrapper local (telefono / Ubuntu / Termux) para usar un Codespace como terminal remota.
-# Requiere: gh (autenticado con scope 'codespace') y jq.
+# Requiere: gh (autenticado con scope 'codespace'), jq y base64.
 #
 # Uso:
 #   agent-shell.sh up                 crea (si no existe) o inicia el codespace y espera a que este listo
@@ -21,11 +21,6 @@ cs_name() {
     | jq -r --arg t "$NAME_TAG" '[.[] | select(.displayName==$t)][0].name // empty'
 }
 
-cs_state() {
-  gh codespace list -R "$REPO" --json name,state \
-    | jq -r --arg n "$1" '.[] | select(.name==$n) | .state'
-}
-
 ensure_up() {
   local name; name="$(cs_name)"
   if [ -z "$name" ]; then
@@ -44,9 +39,17 @@ ensure_up() {
 
 get_name() { local n; n="$(cs_name)"; [ -n "$n" ] || { echo "No hay codespace. Corre: $0 up" >&2; exit 1; }; echo "$n"; }
 
+# Ejecuta un comando arbitrario sin problemas de comillas: viaja en base64
+remote_exec() {
+  local n payload
+  n="$(get_name)"
+  payload="$(printf '%s' "$*" | base64 | tr -d '\n')"
+  gh codespace ssh -c "$n" -- "echo $payload | base64 -d | bash -l"
+}
+
 case "${1:-}" in
   up)      ensure_up ;;
-  exec)    shift; n="$(get_name)"; gh codespace ssh -c "$n" -- bash -lc "$(printf '%q ' "$@")" ;;
+  exec)    shift; remote_exec "$@" ;;
   tmux)    n="$(get_name)"; gh codespace ssh -c "$n" -- -t tmux new -A -s agent ;;
   push)    n="$(get_name)"; gh codespace cp -c "$n" -e "$2" "remote:$3" ;;
   pull)    n="$(get_name)"; gh codespace cp -c "$n" -e "remote:$2" "$3" ;;

@@ -5,6 +5,10 @@
     "ghcr.io/devcontainers/features/github-cli:1": {},
     "ghcr.io/devcontainers/features/node:1": { "version": "lts" }
   },
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": { "label": "MCP terminal", "onAutoForward": "silent" }
+  },
   "postCreateCommand": "bash .devcontainer/setup.sh || true",
   "postStartCommand": "bash .devcontainer/start.sh || true",
   "remoteEnv": {

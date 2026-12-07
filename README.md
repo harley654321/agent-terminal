@@ -3,70 +3,85 @@
 Codespace de GitHub configurado como **terminal remota real** para un agente de IA (tipo Claude Code / OpenCode), para no cargar el CPU del telefono.
 
 ```
-[Agente en tu telefono] --MCP stdio--> codespace_terminal.py --gh codespace ssh--> [Codespace: Ubuntu 24.04, red rapida]
+[App del agente]  --HTTPS + Bearer-->  https://<codespace>-8000.app.github.dev/mcp  -->  [Codespace: Ubuntu 24.04, red rapida]
 ```
+
+La app solo necesita **URL + headers** (Streamable HTTP). No hay que instalar nada en el telefono.
 
 ## Que hay en el repo
 
 | Ruta | Para que sirve |
 |---|---|
-| `.devcontainer/` | Entorno del Codespace: Ubuntu 24.04, Node LTS, `gh`; `setup.sh` instala tmux, ripgrep, uv, python3... de forma tolerante a fallos |
-| `mcp/codespace_terminal.py` | **Servidor MCP** (sin dependencias, solo python3) que expone el Codespace como terminal |
-| `scripts/bootstrap-agent-sandbox.sh` | Prepara el sandbox del agente (instala solo `gh`, `ssh`, `python3` si faltan) |
-| `scripts/agent-shell.sh` | Alternativa manual por linea de comandos (`up`, `exec`, `tmux`, `logs`, `recreate`...) |
+| `.devcontainer/` | Entorno del Codespace (Ubuntu 24.04, Node, gh, tmux, ripgrep, uv...). `start.sh` arranca el servidor MCP en cada inicio |
+| `mcp/terminal_http_server.py` | **Servidor MCP HTTP** (solo python3). Corre dentro del Codespace |
+| `mcp/codespace_terminal.py` | Variante stdio (corre fuera y entra por `gh codespace ssh`) para agentes que si aceptan comandos locales |
+| `scripts/agent-shell.sh` | Control manual por linea de comandos (`up`, `exec`, `tmux`, `logs`, `recreate`) |
+| `scripts/bootstrap-agent-sandbox.sh` | Solo para la variante stdio |
 
-## Conectar el agente (una sola vez)
+## Puesta en marcha
 
-1. **Token:** crea un PAT en GitHub con scope `codespace` (clasico) o, si es fine-grained, permiso *Codespaces: read/write* sobre este repo. Exportalo como `GH_TOKEN` en el sandbox del agente. No lo subas al repo.
-2. **Bootstrap** en el sandbox del agente:
-   ```bash
-   gh repo clone harley654321/agent-terminal && cd agent-terminal   # o git clone
-   bash scripts/bootstrap-agent-sandbox.sh
-   ```
-3. **Registrar el servidor MCP** en la config de tu agente (formato estandar `mcpServers`):
-   ```json
-   {
-     "mcpServers": {
-       "codespace-terminal": {
-         "command": "python3",
-         "args": ["/ruta/a/agent-terminal/mcp/codespace_terminal.py"],
-         "env": {
-           "GH_TOKEN": "ghp_...",
-           "AGENT_REPO": "harley654321/agent-terminal"
-         }
-       }
-     }
-   }
-   ```
-4. **Instruccion para el agente** (system prompt):
-   > Para cualquier trabajo de shell (instalar, compilar, clonar, descargar, tests) usa SIEMPRE las herramientas `terminal_*`; corren en un Codespace con red rapida. No uses tu terminal local salvo que falle el Codespace. Si `terminal_exec` dice que no hay codespace, llama a `terminal_up`.
+### 1. Secreto del servidor (una vez)
 
-## Herramientas MCP
+Genera un token largo y aleatorio (p. ej. `openssl rand -hex 32`) y guardalo en **GitHub > Settings > Codespaces > Secrets** con el nombre `MCP_TOKEN`, con acceso a este repo. Sin este secreto el servidor **no arranca**.
 
-`terminal_exec` (comando, cwd, timeout) · `terminal_read_file` · `terminal_write_file` · `terminal_upload` · `terminal_download` · `terminal_up` · `terminal_status` · `terminal_stop`
+### 2. Arrancar en el Codespace
 
-`terminal_exec` devuelve `exit_code`, `stdout` y `stderr`. Para procesos largos: `nohup cmd > /tmp/job.log 2>&1 &` y leer el log, o usar la sesion `tmux` llamada `agent`.
-
-## Que persiste y que no
-
-- **Dentro del Codespace** todo persiste mientras exista (aunque se suspenda): paquetes, repos clonados, node_modules. No se reinstala nada al reanudar.
-- **En el sandbox del agente** solo hace falta `gh` + `ssh` + `python3`. Si el sandbox se borra, vuelve a correr el bootstrap.
-
-## Uso manual (sin MCP)
+En la terminal del Codespace:
 
 ```bash
-./scripts/agent-shell.sh up        # crear/reanudar y esperar
-./scripts/agent-shell.sh exec "cd /workspaces/agent-terminal && ls"
-./scripts/agent-shell.sh tmux      # sesion interactiva persistente
-./scripts/agent-shell.sh logs      # log de creacion
-./scripts/agent-shell.sh recreate  # borrar y crear de nuevo
+git pull
+export MCP_TOKEN="el-mismo-token"      # solo para probar sin reiniciar
+bash .devcontainer/start.sh
+curl -s localhost:8000/health          # {"status":"ok"}
 ```
 
-Variables opcionales: `AGENT_REPO`, `AGENT_MACHINE` (`standardLinux32gb` = 4 cores), `AGENT_IDLE_TIMEOUT`, `AGENT_CS_NAME` (fijar un codespace concreto).
+A partir de ahi, en cada arranque del Codespace (con el secreto ya guardado) se inicia solo.
 
-## Secretos y limites
+### 3. Hacer publico el puerto 8000
 
-- Las claves del agente (p. ej. `ANTHROPIC_API_KEY`) van en *Settings > Codespaces > Secrets*; llegan como variables de entorno dentro del Codespace. Nunca en el repo.
-- Este repo es publico: no agregues nada sensible. Si lo haces privado, el token necesita acceso a el.
-- Plan gratuito: horas/mes limitadas; el Codespace se suspende tras el idle-timeout y `terminal_up` lo reanuda.
-- El agente tiene shell completa en el Codespace: usa tokens con los permisos minimos.
+Un puerto privado exige el `GITHUB_TOKEN` del Codespace, que **cambia en cada reinicio**, asi que no sirve como header fijo. La proteccion es el `MCP_TOKEN` del servidor.
+
+- Pestana **Ports** > clic derecho en el puerto 8000 > **Port Visibility > Public**, o
+- `gh codespace ports visibility 8000:public -c NOMBRE`.
+- Automatico (opcional): guarda un PAT con scope `codespace` como secreto `GH_PAT`; `start.sh` lo intenta en cada arranque. Si tras un reinicio el puerto vuelve a privado, repite el paso manual.
+
+Copia la URL del puerto (columna *Forwarded Address*).
+
+### 4. Configurar la app
+
+| Campo | Valor |
+|---|---|
+| Name | `Codespace Terminal` |
+| Transport Type | **Streamable HTTP** |
+| Server URL | `https://<codespace>-8000.app.github.dev/mcp` |
+| Header | `Authorization` = `Bearer <MCP_TOKEN>` |
+
+Usa un servidor **nuevo**; no modifiques el de GitHub (ese no da acceso a shell).
+
+Prueba rapida: `curl -s -X POST URL/mcp -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`
+
+### 5. Instruccion para el agente (system prompt)
+
+> Para cualquier trabajo de shell (instalar, compilar, clonar, descargar, tests) usa SIEMPRE las herramientas `terminal_*`; corren en un Codespace con red rapida. No uses tu terminal local salvo que falle el Codespace.
+
+## Herramientas
+
+`terminal_exec` (command, cwd, timeout_seconds) · `terminal_read_file` · `terminal_write_file`
+
+`terminal_exec` devuelve `exit_code`, `stdout` y `stderr`; al vencer el timeout mata el proceso. Procesos largos o en segundo plano: `setsid nohup cmd > /tmp/job.log 2>&1 &` y leer el log (o la sesion `tmux` llamada `agent`). Para mover archivos grandes, que el propio Codespace los descargue (`curl`, `git clone`, `gh`).
+
+## Seguridad
+
+- Quien tenga `MCP_TOKEN` tiene **shell completa** en el Codespace. Token de 32+ bytes aleatorios, nunca en el repo, y rotalo si se filtra (cambia el secreto y reinicia).
+- El servidor compara el token en tiempo constante y responde 1 s mas lento a cada intento fallido.
+- El Codespace tiene tus secretos de Codespaces como variables de entorno: no guardes ahi nada que el agente no deba ver.
+- Este repo es publico: no agregues nada sensible.
+
+## Limites
+
+- Plan gratuito: horas/mes limitadas. El Codespace se suspende por inactividad (ajustable en *Settings > Codespaces > Default idle timeout*, maximo 240 min). Suspendido, la URL no responde hasta que lo reanudes (no lo he comprobado: puede o no despertarlo).
+- Todo lo instalado en el Codespace persiste mientras exista, aunque se suspenda.
+
+## Variante stdio / uso manual
+
+Si tu agente acepta comandos locales (`mcpServers` con `command`), `mcp/codespace_terminal.py` hace lo mismo entrando por `gh codespace ssh` (requiere `gh`, `ssh` y `GH_TOKEN` con scope `codespace` donde corre el agente; ver `scripts/bootstrap-agent-sandbox.sh`). Control manual: `./scripts/agent-shell.sh up | exec "cmd" | tmux | logs | recreate`.
